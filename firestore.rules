@@ -1,0 +1,161 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.modelId in [
+          'gemini-4-hydrogen',
+          'gemini-3.5-flash-lite',
+          'gemini-3.8-flash',
+          'gemini-4-argon'
+        ] &&
+        data.replyLanguage in ['auto', 'hindi', 'hinglish', 'english'] &&
+        data.temperature is number && data.temperature >= 0 && data.temperature <= 1.5 &&
+        data.customSystemPrompt is string && data.customSystemPrompt.size() <= 2000 &&
+        data.darkTheme is bool &&
+        data.accentTheme in ['purple', 'ocean', 'emerald', 'sunset', 'rose'] &&
+        data.persona in ['general', 'coder', 'teacher', 'writer', 'business'] &&
+        data.messageFontSizeSp is number && data.messageFontSizeSp >= 13 && data.messageFontSizeSp <= 19 &&
+        data.speechRate is number && data.speechRate >= 0.75 && data.speechRate <= 1.5 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChat(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.pinned is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data) {
+      return data.role in ['user', 'model'] &&
+        data.text is string && data.text.size() <= 100000 &&
+        data.attachments is list && data.attachments.size() <= 5 &&
+        (data.attachments.size() == 0 || data.attachments[0] is map) &&
+        data.sources is list && data.sources.size() <= 20 &&
+        (data.sources.size() == 0 || data.sources[0] is map) &&
+        data.clientTimestamp is number && data.clientTimestamp > 0 &&
+        data.hasError is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // User profile & preferences (owner-only)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'modelId', 'replyLanguage',
+          'temperature', 'customSystemPrompt', 'darkTheme',
+          'accentTheme', 'persona', 'messageFontSizeSp', 'speechRate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'modelId', 'replyLanguage',
+          'temperature', 'customSystemPrompt', 'darkTheme',
+          'accentTheme', 'persona', 'messageFontSizeSp', 'speechRate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'modelId', 'replyLanguage', 'temperature',
+          'customSystemPrompt', 'darkTheme', 'accentTheme', 'persona',
+          'messageFontSizeSp', 'speechRate', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // User's chat sessions
+      match /chats/{chatId} {
+        allow get: if isOwner(userId) && isValidId(chatId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(chatId) &&
+          incoming().keys().hasAll(['title', 'pinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['title', 'pinned', 'createdAt', 'updatedAt']) &&
+          isValidChat(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(chatId) &&
+          isValidChat(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'pinned', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(chatId);
+
+        // Messages inside a chat thread
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(chatId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            incoming().keys().hasAll([
+              'role', 'text', 'attachments', 'sources',
+              'clientTimestamp', 'hasError', 'createdAt'
+            ]) &&
+            incoming().keys().hasOnly([
+              'role', 'text', 'attachments', 'sources',
+              'clientTimestamp', 'hasError', 'createdAt'
+            ]) &&
+            isValidMessage(incoming());
+
+          allow update: if isOwner(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            isValidMessage(incoming()) &&
+            incoming().role == existing().role &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'text', 'attachments', 'sources', 'hasError'
+            ]);
+
+          allow delete: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

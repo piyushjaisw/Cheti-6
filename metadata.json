@@ -1,0 +1,6 @@
+{
+  "name": "CHETI AI",
+  "description": "Apna personal Hinglish AI chat assistant jo Gemini API key se live streaming, voice input, file attachments aur Markdown support karta hai.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

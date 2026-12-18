@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user CHETI AI preferences and profile stored under /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User's chosen display name (1-60 chars)."
+        },
+        "modelId": {
+          "type": "string",
+          "enum": [
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-argon"
+          ],
+          "description": "Preferred Gemini model ID."
+        },
+        "replyLanguage": {
+          "type": "string",
+          "enum": ["auto", "hindi", "hinglish", "english"],
+          "description": "Preferred response language key."
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Model creativity temperature between 0.0 and 1.5."
+        },
+        "customSystemPrompt": {
+          "type": "string",
+          "description": "Optional custom instructions (max 2000 chars)."
+        },
+        "darkTheme": {
+          "type": "boolean",
+          "description": "Whether dark mode is enabled."
+        },
+        "accentTheme": {
+          "type": "string",
+          "enum": ["purple", "ocean", "emerald", "sunset", "rose"],
+          "description": "Selected accent color theme key."
+        },
+        "persona": {
+          "type": "string",
+          "enum": ["general", "coder", "teacher", "writer", "business"],
+          "description": "Selected smart persona key."
+        },
+        "messageFontSizeSp": {
+          "type": "number",
+          "description": "Chat message font size in sp (13 to 19)."
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Text-to-speech playback rate (0.75 to 1.5)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp; clients must write FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "modelId",
+        "replyLanguage",
+        "temperature",
+        "customSystemPrompt",
+        "darkTheme",
+        "accentTheme",
+        "persona",
+        "messageFontSizeSp",
+        "speechRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "A conversation thread owned by a single user.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short chat title (1-80 chars)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the chat is pinned in the sidebar."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp; clients must write FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last activity timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["title", "pinned", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "A single user or model message inside a chat.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Message sender role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Markdown message body (max 100000 chars)."
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Bounded list (max 5) of attachment metadata maps (no binary image bytes)."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Bounded list (max 20) of grounding source maps ({title, uri})."
+        },
+        "clientTimestamp": {
+          "type": "number",
+          "description": "Client ordering epoch ms for deterministic sorting and branching."
+        },
+        "hasError": {
+          "type": "boolean",
+          "description": "Whether this message represents an error response."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "role",
+        "text",
+        "attachments",
+        "sources",
+        "clientTimestamp",
+        "hasError",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only CHETI AI user profile and app preferences."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/Chat" },
+      "description": "Owner-only chat threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Owner-only chat messages."
+    }
+  }
+}
