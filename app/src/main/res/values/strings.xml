@@ -40,4 +40,6 @@
     <string name="support_email">p63685830@gmail.com</string>
     <string name="support_section_label">Owner &amp; Support</string>
     <string name="support_email_subject">CHETI AI Support / Problem Report</string>
+    <!-- Set this to the OAuth 2.0 Web client ID for the configured Firebase project. -->
+    <string name="default_web_client_id"></string>
 </resources>

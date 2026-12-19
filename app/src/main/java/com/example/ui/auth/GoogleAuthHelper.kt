@@ -32,6 +32,9 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun Context.googleWebClientId(): String? =
+    getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
+
 /** Silent auto sign-in check on startup using GetGoogleIdOption (one option per request). */
 fun attemptAutoSignIn(
     context: Context,
@@ -49,8 +52,12 @@ fun attemptAutoSignIn(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.googleWebClientId()
     } catch (_: Exception) {
+        onUnauthenticated()
+        return
+    }
+    if (clientId == null) {
         onUnauthenticated()
         return
     }
@@ -97,8 +104,12 @@ fun onGoogleSignInClicked(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.googleWebClientId()
     } catch (_: Exception) {
+        onAuthError("Google Sign-In configuration missing: default_web_client_id nahi mila.")
+        return
+    }
+    if (clientId == null) {
         onAuthError("Google Sign-In configuration missing: default_web_client_id nahi mila.")
         return
     }
