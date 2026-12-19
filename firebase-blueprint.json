@@ -156,6 +156,42 @@
         "hasError",
         "createdAt"
       ]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Server-verified Razorpay subscription entitlement stored read-only for the owner.",
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro"],
+          "description": "Active plan tier."
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["", "monthly", "yearly"],
+          "description": "Billing cycle for Pro plan."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["none", "created", "active", "past_due", "cancelled", "expired"],
+          "description": "Verified Razorpay subscription status."
+        },
+        "razorpaySubscriptionId": {
+          "type": "string",
+          "description": "Razorpay subscription ID (sub_...)."
+        },
+        "currentPeriodEndMillis": {
+          "type": "number",
+          "description": "Current paid billing period end epoch ms."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written by the billing backend only."
+        }
+      },
+      "required": ["plan", "status", "updatedAt"]
     }
   },
   "firestore": {
@@ -170,6 +206,10 @@
     "/users/{userId}/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
       "description": "Owner-only chat messages."
+    },
+    "/users/{userId}/subscription/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Owner read-only subscription entitlement; backend Admin SDK write only."
     }
   }
 }

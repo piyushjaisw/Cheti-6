@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
@@ -106,6 +107,10 @@ fun ChatMessageList(
     onEditAndResend: (ChatMessage, String) -> Unit,
     onBranchChat: (ChatMessage) -> Unit,
     onFollowUpClick: (String) -> Unit,
+    isGeneratingImageInChat: Boolean = false,
+    onDownloadImage: (String) -> Unit = {},
+    onRegenerateImage: (ChatMessage) -> Unit = {},
+    allSearchMatchIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -126,8 +131,8 @@ fun ChatMessageList(
         }
     }
 
-    LaunchedEffect(messages.size, streamingState.partialText.length, showStreamingItem) {
-        val totalItems = messages.size + if (showStreamingItem) 1 else 0
+    LaunchedEffect(messages.size, streamingState.partialText.length, showStreamingItem, isGeneratingImageInChat) {
+        val totalItems = messages.size + (if (showStreamingItem) 1 else 0) + (if (isGeneratingImageInChat) 1 else 0)
         if (totalItems > 0 && isNearBottom) {
             listState.scrollToItem(totalItems - 1)
         }
@@ -135,6 +140,7 @@ fun ChatMessageList(
 
     var editingMessageId by remember { mutableStateOf<String?>(null) }
     var editingText by remember { mutableStateOf("") }
+    var fullScreenImagePath by remember { mutableStateOf<String?>(null) }
     val lastModelIndex = messages.indexOfLast { it.role == MessageRole.MODEL }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -151,22 +157,34 @@ fun ChatMessageList(
                 items = messages,
                 key = { _, msg -> msg.id }
             ) { index, message ->
-                val isSearchMatch = highlightedMessageId == message.id
+                val isActiveMatch = highlightedMessageId == message.id
+                val isSecondaryMatch = !isActiveMatch && message.id in allSearchMatchIds
                 Box(
                     modifier = Modifier
                         .widthIn(max = 820.dp)
                         .fillMaxWidth()
                         .then(
-                            if (isSearchMatch) Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .border(
-                                    1.5.dp,
-                                    MaterialTheme.colorScheme.primary,
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f))
-                                .padding(8.dp)
-                            else Modifier
+                            when {
+                                isActiveMatch -> Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(
+                                        2.dp,
+                                        MaterialTheme.colorScheme.primary,
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+                                    .padding(8.dp)
+                                isSecondaryMatch -> Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f))
+                                    .padding(6.dp)
+                                else -> Modifier
+                            }
                         )
                 ) {
                     if (message.role == MessageRole.USER) {
@@ -204,7 +222,10 @@ fun ChatMessageList(
                             onResumeVoice = onResumeVoice,
                             onStopVoice = onStopVoice,
                             onRegenerate = onRegenerateLast,
-                            onBranch = { onBranchChat(message) }
+                            onBranch = { onBranchChat(message) },
+                            onDownloadImage = onDownloadImage,
+                            onRegenerateImage = { onRegenerateImage(message) },
+                            onPreviewImage = { path -> fullScreenImagePath = path }
                         )
                     }
                 }
@@ -235,7 +256,37 @@ fun ChatMessageList(
                             onResumeVoice = {},
                             onStopVoice = {},
                             onRegenerate = {},
-                            onBranch = {}
+                            onBranch = {},
+                            onDownloadImage = {},
+                            onRegenerateImage = {},
+                            onPreviewImage = {}
+                        )
+                    }
+                }
+            }
+
+            if (isGeneratingImageInChat) {
+                item(key = "generating_image_placeholder") {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ChetiLogoBadge(
+                            size = 28.dp,
+                            cornerRadius = 9.dp,
+                            showGlow = false,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                        ImageGenerationShimmerCard(
+                            label = "AI Image ban rahi hai...\n(30–60 seconds lag sakte hain)",
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .fillMaxWidth(0.82f)
+                                .height(240.dp)
+                                .testTag("chat_image_loading_shimmer")
                         )
                     }
                 }
@@ -317,6 +368,15 @@ fun ChatMessageList(
                 )
             }
         }
+    }
+
+    if (fullScreenImagePath != null) {
+        val path = fullScreenImagePath!!
+        FullScreenImagePreviewDialog(
+            imagePath = path,
+            onDownload = { onDownloadImage(path) },
+            onDismiss = { fullScreenImagePath = null }
+        )
     }
 }
 
@@ -511,7 +571,10 @@ private fun AssistantMessageBlock(
     onResumeVoice: () -> Unit,
     onStopVoice: () -> Unit,
     onRegenerate: () -> Unit,
-    onBranch: () -> Unit
+    onBranch: () -> Unit,
+    onDownloadImage: (String) -> Unit,
+    onRegenerateImage: () -> Unit,
+    onPreviewImage: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
@@ -579,10 +642,97 @@ private fun AssistantMessageBlock(
                     }
                 }
             } else {
-                ChetiMarkdown(
-                    markdown = message.text,
-                    isStreaming = isStreaming
-                )
+                if (message.text.isNotBlank()) {
+                    ChetiMarkdown(
+                        markdown = message.text,
+                        isStreaming = isStreaming
+                    )
+                }
+
+                val imageAttachments = message.attachments.filter { it.isImage && !it.localPreviewUri.isNullOrBlank() }
+                if (imageAttachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    imageAttachments.forEach { att ->
+                        val imagePath = att.localPreviewUri.orEmpty()
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 290.dp)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { onPreviewImage(imagePath) }
+                                    .testTag("chat_generated_image")
+                            ) {
+                                AsyncImage(
+                                    model = File(imagePath),
+                                    contentDescription = att.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(260.dp)
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = { onDownloadImage(imagePath) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, extended.subtleBorder),
+                                    modifier = Modifier.testTag("chat_image_download_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Image save karo",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Download",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = onRegenerateImage,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, extended.subtleBorder),
+                                    modifier = Modifier.testTag("chat_image_regenerate_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Dobara generate karo",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Regenerate",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (message.sources.isNotEmpty()) {

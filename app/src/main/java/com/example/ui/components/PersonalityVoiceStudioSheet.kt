@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,6 +81,7 @@ import com.example.data.model.AndroidVoiceInfo
 import com.example.data.model.ChetiVoiceCatalog
 import com.example.data.model.CompanionSettings
 import com.example.data.model.PersonalityMode
+import com.example.data.model.SubscriptionCatalog
 import com.example.data.model.VoiceEngine
 import com.example.data.model.VoiceGender
 import com.example.data.model.VoicePlaybackState
@@ -113,7 +115,9 @@ fun PersonalityVoiceStudioSheet(
     onBoostPhoneVolume: () -> Unit = {},
     onLiveVolumeChange: (Int) -> Unit = {},
     onSave: (CompanionSettings, VoiceSettings) -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    isProActive: Boolean = false,
+    onRequireProVoice: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = ChetiTheme.extended
@@ -342,20 +346,28 @@ fun PersonalityVoiceStudioSheet(
                                 val isThisPlaying = playbackState.messageId == previewId &&
                                     playbackState.status == VoicePlaybackStatus.PLAYING
 
+                                val isLocked = SubscriptionCatalog.isVoiceLocked(preset.id, isProActive)
                                 VoiceStyleCard(
                                     preset = preset,
                                     isSelected = isSelected,
+                                    isLocked = isLocked,
                                     isLoading = isThisLoading,
                                     isPlaying = isThisPlaying,
                                     onSelect = {
-                                        if (draftGender == VoiceGender.MALE) {
+                                        if (isLocked) {
+                                            onRequireProVoice()
+                                        } else if (draftGender == VoiceGender.MALE) {
                                             draftMaleStyleId = preset.id
                                         } else {
                                             draftFemaleStyleId = preset.id
                                         }
                                     },
                                     onPreview = {
-                                        onPreviewStyle(preset, buildDraftVoiceSettings())
+                                        if (isLocked) {
+                                            onRequireProVoice()
+                                        } else {
+                                            onPreviewStyle(preset, buildDraftVoiceSettings())
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -883,6 +895,7 @@ private fun StudioAvatarBanner(
 private fun VoiceStyleCard(
     preset: VoiceStylePreset,
     isSelected: Boolean,
+    isLocked: Boolean = false,
     isLoading: Boolean,
     isPlaying: Boolean,
     onSelect: () -> Unit,
@@ -923,7 +936,33 @@ private fun VoiceStyleCard(
                         .clip(CircleShape)
                         .background(accent)
                 )
-                if (isSelected) {
+                if (isLocked) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFF5B014).copy(alpha = 0.2f),
+                        border = BorderStroke(0.8.dp, Color(0xFFF5B014).copy(alpha = 0.65f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Pro Voice",
+                                tint = if (extended.isDark) Color(0xFFF5B014) else Color(0xFFB45309),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "PRO",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (extended.isDark) Color(0xFFF5B014) else Color(0xFF92400E),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                } else if (isSelected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Selected",

@@ -83,17 +83,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.credentials.CredentialManager
 import com.example.data.model.ChatPersona
 import com.example.data.model.GeminiModel
+import com.example.data.model.PaywallReason
+import com.example.data.model.VoiceGender
 import com.example.data.model.VoicePlaybackStatus
 import com.example.data.model.VoiceSpeed
+import com.example.ui.auth.findActivity
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.ChatComposer
 import com.example.ui.components.ChatDrawerContent
@@ -101,12 +107,17 @@ import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChetiLogoBadge
 import com.example.ui.components.CreatorStudioSheet
 import com.example.ui.components.DailyLifeSheet
+import com.example.ui.components.IdleBuddyBubble
+import com.example.ui.components.IdleBuddyCatalog
+import com.example.ui.components.ImageGeneratorSheet
+import com.example.ui.components.InChatSearchBar
 import com.example.ui.components.LearningModeSheet
 import com.example.ui.components.LiveVoiceConversationSheet
 import com.example.ui.components.MemoryManagerSheet
 import com.example.ui.components.PersonalityVoiceStudioSheet
 import com.example.ui.components.PhoneAssistantSheet
 import com.example.ui.components.SettingsSheet
+import com.example.ui.components.SubscriptionScreen
 import com.example.ui.components.SuperAiHubSheet
 import com.example.ui.components.TranslatorSheet
 import com.example.ui.components.VoiceControlBar
@@ -132,6 +143,8 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
     val followUpSuggestions by viewModel.followUpSuggestions.collectAsStateWithLifecycle()
     val inChatSearchOpen by viewModel.inChatSearchOpen.collectAsStateWithLifecycle()
     val inChatSearchQuery by viewModel.inChatSearchQuery.collectAsStateWithLifecycle()
+    val inChatSearchFilter by viewModel.inChatSearchFilter.collectAsStateWithLifecycle()
+    val inChatMatchItems by viewModel.inChatMatchItems.collectAsStateWithLifecycle()
     val inChatMatchIds by viewModel.inChatMatchIds.collectAsStateWithLifecycle()
     val activeMatchIndex by viewModel.activeMatchIndex.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettingsSheet.collectAsStateWithLifecycle()
@@ -146,6 +159,7 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
     val showTranslator by viewModel.showTranslatorSheet.collectAsStateWithLifecycle()
     val showLearning by viewModel.showLearningSheet.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val creatorDrafts by viewModel.creatorDrafts.collectAsStateWithLifecycle()
     val dailyLifeItems by viewModel.dailyLifeItems.collectAsStateWithLifecycle()
     val learningProgress by viewModel.learningProgress.collectAsStateWithLifecycle()
     val deviceStatus by viewModel.deviceStatus.collectAsStateWithLifecycle()
@@ -157,6 +171,22 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
     val learningOutput by viewModel.learningOutput.collectAsStateWithLifecycle()
     val handsFreeAutoListen by viewModel.handsFreeAutoListen.collectAsStateWithLifecycle()
     val pendingMemoryCandidate by viewModel.pendingMemoryCandidate.collectAsStateWithLifecycle()
+    val subscriptionState by viewModel.subscriptionState.collectAsStateWithLifecycle()
+    val usageQuota by viewModel.usageQuota.collectAsStateWithLifecycle()
+    val showPaywall by viewModel.showPaywallSheet.collectAsStateWithLifecycle()
+    val paywallReason by viewModel.paywallReason.collectAsStateWithLifecycle()
+    val paywallProcessing by viewModel.paywallProcessing.collectAsStateWithLifecycle()
+    val paywallMessage by viewModel.paywallMessage.collectAsStateWithLifecycle()
+    val paywallIsError by viewModel.paywallIsError.collectAsStateWithLifecycle()
+    val showImageGen by viewModel.showImageGenSheet.collectAsStateWithLifecycle()
+    val imageGenPrompt by viewModel.imageGenPrompt.collectAsStateWithLifecycle()
+    val imageGenStyle by viewModel.imageGenStyle.collectAsStateWithLifecycle()
+    val imageGenInputPath by viewModel.imageGenInputPath.collectAsStateWithLifecycle()
+    val imageGenOutputAttachment by viewModel.imageGenOutputAttachment.collectAsStateWithLifecycle()
+    val imageGenLoading by viewModel.imageGenLoading.collectAsStateWithLifecycle()
+    val imageGenError by viewModel.imageGenError.collectAsStateWithLifecycle()
+    val isGeneratingImageInChat by viewModel.isGeneratingImageInChat.collectAsStateWithLifecycle()
+    val imageModeEnabled by viewModel.imageModeEnabled.collectAsStateWithLifecycle()
     val voiceSettings by viewModel.voiceSettings.collectAsStateWithLifecycle()
     val companionSettings by viewModel.companionSettings.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
@@ -182,6 +212,30 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
+
+    // Friendly Idle Buddy bubble after 25s of inactivity (dismisses on any interaction)
+    var idleInteractionTick by remember { mutableStateOf(0) }
+    var showIdleBuddy by remember { mutableStateOf(false) }
+    var idleBuddyIndex by remember { mutableStateOf(0) }
+
+    val anyOverlayOpen = showSettings || showVoiceSettings || showStudio || showLiveVoice ||
+        showMemory || showSuperHub || showDailyLife || showPhoneAssistant || showCreator ||
+        showTranslator || showLearning || showPaywall || showImageGen || drawerState.isOpen
+
+    LaunchedEffect(composerText, currentChatId, messages.size, streamingState.isStreaming, isGeneratingImageInChat, anyOverlayOpen) {
+        showIdleBuddy = false
+        idleInteractionTick++
+    }
+
+    LaunchedEffect(idleInteractionTick, anyOverlayOpen, streamingState.isStreaming, isGeneratingImageInChat) {
+        if (!anyOverlayOpen && !streamingState.isStreaming && !isGeneratingImageInChat) {
+            delay(25_000L)
+            idleBuddyIndex = (idleBuddyIndex + 1) % IdleBuddyCatalog.messages.size
+            showIdleBuddy = true
+        } else {
+            showIdleBuddy = false
+        }
+    }
 
     val highlightedMessageId = inChatMatchIds.getOrNull(activeMatchIndex)
 
@@ -209,7 +263,26 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                 }
             }.isSuccess
             viewModel.showMessage(
-                if (ok) "Chat Markdown file save ho gayi!" else "Export save nahi ho paya."
+                if (ok) "Markdown file save ho gayi!" else "Export save nahi ho paya."
+            )
+        }
+    }
+
+    // SAF Plain Text (.txt) export (for Creator Studio scripts, prompts & captions)
+    var pendingTextExport by remember { mutableStateOf<String?>(null) }
+    val textExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val txt = pendingTextExport
+        pendingTextExport = null
+        if (uri != null && txt != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(txt.toByteArray(Charsets.UTF_8))
+                }
+            }.isSuccess
+            viewModel.showMessage(
+                if (ok) "Text file (.txt) save ho gayi!" else "Export save nahi ho paya."
             )
         }
     }
@@ -242,12 +315,21 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
         }
     }
 
-    // Zero-permission Photo Picker
+    // Zero-permission Photo Picker (chat attachment)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             viewModel.attachUri(uri, forceImage = true)
+        }
+    }
+
+    // Zero-permission Photo Picker (AI Image Studio edit / background replace)
+    val imageGenUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setImageGenInputUri(uri)
         }
     }
 
@@ -402,6 +484,12 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
             onSignOut = {
                 if (closeOnSelect) scope.launch { drawerState.close() }
                 handleSignOut()
+            },
+            isProActive = subscriptionState.isProActive,
+            planLabel = subscriptionState.statusLabel,
+            onOpenSubscription = {
+                if (closeOnSelect) scope.launch { drawerState.close() }
+                viewModel.openPaywall(PaywallReason.MANUAL_MANAGE)
             }
         )
     }
@@ -410,6 +498,15 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(pass = PointerEventPass.Initial)
+                        showIdleBuddy = false
+                        idleInteractionTick++
+                    }
+                }
+            }
     ) {
         val isExpanded = maxWidth >= 840.dp
 
@@ -466,15 +563,18 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                         }
                     }
 
-                    // Collapsible In-Chat Search Bar
+                    // Collapsible Enhanced In-Chat Search Bar
                     AnimatedVisibility(visible = inChatSearchOpen && messages.isNotEmpty()) {
                         InChatSearchBar(
                             query = inChatSearchQuery,
-                            matchCount = inChatMatchIds.size,
+                            activeFilter = inChatSearchFilter,
+                            matches = inChatMatchItems,
                             activeIndex = activeMatchIndex,
                             onQueryChange = viewModel::updateInChatSearchQuery,
+                            onFilterChange = viewModel::setInChatSearchFilter,
                             onPrev = viewModel::prevSearchMatch,
                             onNext = viewModel::nextSearchMatch,
+                            onJumpToMatch = viewModel::jumpToSearchMatch,
                             onClose = viewModel::toggleInChatSearch
                         )
                     }
@@ -513,7 +613,8 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                                     userName = settings.userName,
                                     selectedPersona = settings.persona,
                                     onSelectPersona = viewModel::selectPersona,
-                                    onSuggestionClick = { prompt -> viewModel.sendPrompt(prompt) }
+                                    onSuggestionClick = { prompt -> viewModel.sendPrompt(prompt) },
+                                    preferredMale = voiceSettings.gender == VoiceGender.MALE
                                 )
                             } else {
                                 ChatMessageList(
@@ -532,7 +633,11 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                                     onRegenerateLast = viewModel::regenerateLastResponse,
                                     onEditAndResend = viewModel::editUserMessageAndResend,
                                     onBranchChat = viewModel::branchChatFromMessage,
-                                    onFollowUpClick = { prompt -> viewModel.sendPrompt(prompt) }
+                                    onFollowUpClick = { prompt -> viewModel.sendPrompt(prompt) },
+                                    isGeneratingImageInChat = isGeneratingImageInChat,
+                                    onDownloadImage = viewModel::downloadImageToGallery,
+                                    onRegenerateImage = viewModel::regenerateImageFromChatMessage,
+                                    allSearchMatchIds = remember(inChatMatchIds) { inChatMatchIds.toSet() }
                                 )
                             }
                         }
@@ -617,6 +722,9 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                         onRemoveAttachment = viewModel::removeAttachment,
                         onMicClick = handleMicClick,
                         onLiveVoiceClick = handleLiveVoiceClick,
+                        onOpenImageGenerator = { viewModel.openImageGenerator() },
+                        imageModeEnabled = imageModeEnabled,
+                        onToggleImageMode = viewModel::toggleImageMode,
                         applyNavigationBarsInset = false
                     )
 
@@ -691,6 +799,18 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
                     }
                 }
 
+                IdleBuddyBubble(
+                    visible = showIdleBuddy,
+                    message = IdleBuddyCatalog.messages[idleBuddyIndex],
+                    onDismiss = {
+                        showIdleBuddy = false
+                        idleInteractionTick++
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 168.dp)
+                )
+
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier
@@ -764,6 +884,11 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
             onSignOut = {
                 viewModel.closeSettings()
                 handleSignOut()
+            },
+            subscriptionState = subscriptionState,
+            onOpenSubscription = {
+                viewModel.closeSettings()
+                viewModel.openPaywall(PaywallReason.MANUAL_MANAGE)
             }
         )
     }
@@ -798,7 +923,11 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
             onLiveVolumeChange = viewModel::setVoiceVolumePercent,
             onBoostPhoneVolume = viewModel::boostPhoneVolumeMax,
             onSave = viewModel::saveStudioSettings,
-            onReset = viewModel::resetStudioSettings
+            onReset = viewModel::resetStudioSettings,
+            isProActive = subscriptionState.isProActive,
+            onRequireProVoice = {
+                viewModel.openPaywall(PaywallReason.PRO_VOICE)
+            }
         )
     }
 
@@ -907,14 +1036,31 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
         CreatorStudioSheet(
             isGenerating = creatorLoading,
             outputText = creatorOutput,
+            drafts = creatorDrafts,
             onDismiss = viewModel::closeCreatorStudio,
             onGenerate = viewModel::generateCreatorContent,
+            onSaveDraft = viewModel::saveCreatorDraft,
+            onDeleteDraft = viewModel::deleteCreatorDraft,
+            onExportMarkdown = { fileName, content ->
+                pendingExportContent = content
+                exportDocLauncher.launch(fileName)
+            },
+            onExportText = { fileName, content ->
+                pendingTextExport = content
+                textExportLauncher.launch(fileName)
+            },
             onShareText = viewModel::sharePlainText,
             onSendToChat = { text ->
                 viewModel.closeCreatorStudio()
                 viewModel.sendPrompt(overrideText = "Isko aur better banao:\n\n$text")
             },
-            onCopiedToast = { viewModel.showMessage("Copy ho gaya!") }
+            onCopiedToast = { viewModel.showMessage("Copy ho gaya!") },
+            isProActive = subscriptionState.isProActive,
+            creatorUsedToday = usageQuota.creatorGenerationsToday,
+            creatorDailyLimit = subscriptionState.dailyCreatorLimit,
+            onRequireProExport = {
+                viewModel.openPaywall(PaywallReason.CREATOR_EXPORT)
+            }
         )
     }
 
@@ -941,88 +1087,55 @@ fun ChetiChatScreen(viewModel: ChetiViewModel) {
             onSpeakText = viewModel::speakToolText
         )
     }
-}
 
-@Composable
-private fun InChatSearchBar(
-    query: String,
-    matchCount: Int,
-    activeIndex: Int,
-    onQueryChange: (String) -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit
-) {
-    val extended = ChetiTheme.extended
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("in_chat_search_bar")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                placeholder = { Text("Is chat mein dhoondho...") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = extended.mutedText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("in_chat_search_input")
-            )
-            if (query.isNotBlank()) {
-                Text(
-                    text = if (matchCount == 0) "0/0" else "${activeIndex + 1}/$matchCount",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        color = if (matchCount == 0) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.padding(horizontal = 6.dp)
+    if (showPaywall) {
+        SubscriptionScreen(
+            reason = paywallReason,
+            subscription = subscriptionState,
+            usageQuota = usageQuota,
+            isBillingConfigured = viewModel.isBillingConfigured,
+            isProcessing = paywallProcessing,
+            statusMessage = paywallMessage,
+            isErrorMessage = paywallIsError,
+            onBack = viewModel::closePaywall,
+            onStartCheckout = { cycle ->
+                viewModel.startRazorpayCheckout(context.findActivity(), cycle)
+            },
+            onRefreshPlan = viewModel::refreshSubscriptionStatus
+        )
+    }
+
+    if (showImageGen) {
+        val imageQuotaExhausted = usageQuota.imagesGeneratedToday >= subscriptionState.dailyImageLimit
+        ImageGeneratorSheet(
+            prompt = imageGenPrompt,
+            selectedStyle = imageGenStyle,
+            inputImagePath = imageGenInputPath,
+            generatedImagePath = imageGenOutputAttachment?.localPreviewUri,
+            isGenerating = imageGenLoading,
+            errorMessage = imageGenError,
+            isQuotaExhausted = imageQuotaExhausted,
+            imagesUsedToday = usageQuota.imagesGeneratedToday,
+            dailyImageLimit = subscriptionState.dailyImageLimit,
+            isProActive = subscriptionState.isProActive,
+            onPromptChange = viewModel::updateImageGenPrompt,
+            onStyleChange = viewModel::updateImageGenStyle,
+            onUploadImageClick = {
+                imageGenUploadLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
-            }
-            IconButton(
-                onClick = onPrev,
-                enabled = matchCount > 0,
-                modifier = Modifier.testTag("search_prev_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Pichhla match"
-                )
-            }
-            IconButton(
-                onClick = onNext,
-                enabled = matchCount > 0,
-                modifier = Modifier.testTag("search_next_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Agla match"
-                )
-            }
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Search band karo"
-                )
-            }
-        }
+            },
+            onClearInputImage = viewModel::clearImageGenInputImage,
+            onGenerateClick = viewModel::generateImageInStudio,
+            onRegenerateClick = viewModel::generateImageInStudio,
+            onDownloadClick = viewModel::downloadImageToGallery,
+            onSendToChatClick = viewModel::sendStudioImageToChat,
+            onOpenUpgrade = {
+                viewModel.closeImageGenerator()
+                viewModel.openPaywall(PaywallReason.IMAGE_LIMIT)
+            },
+            onDismiss = viewModel::closeImageGenerator
+        )
     }
 }
 

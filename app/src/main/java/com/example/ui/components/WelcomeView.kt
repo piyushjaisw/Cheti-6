@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -39,7 +40,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +65,7 @@ import com.example.R
 import com.example.data.model.ChatPersona
 import com.example.ui.theme.ChetiTheme
 import com.example.ui.theme.PlayfairDisplayFontFamily
+import kotlinx.coroutines.delay
 
 private val WarmGold = Color(0xFFF5B014)
 private val WarmSaffron = Color(0xFFFF7A18)
@@ -103,9 +110,88 @@ private val DefaultSuggestions = listOf(
     )
 )
 
+private val KnownMaleNames = setOf(
+    "piyush", "rahul", "rohit", "aman", "raj", "arjun", "vikram", "ankit", "amit", "sumit",
+    "sachin", "mohit", "vishal", "deepak", "suraj", "vivek", "nikhil", "harsh", "karan", "dev",
+    "yash", "aditya", "ayush", "siddharth", "abhishek", "gaurav", "manish", "akash", "rakesh",
+    "ravi", "ajay", "vijay", "sandeep", "mukesh", "suresh", "ramesh", "sonu", "monu", "raju",
+    "shiva", "shivam", "krishna", "ram", "shyam", "varun", "tarun", "aryan", "aarav", "rohan",
+    "sohan", "mohan", "kunal", "prashant", "prateek", "saurabh", "shubham", "tushar", "uday",
+    "umesh", "vinay", "vinod", "ashish", "atul", "bharat", "chetan", "dinesh", "gopal",
+    "harish", "hemant", "himanshu", "ishaan", "jatin", "jay", "kartik", "lokesh", "mayank",
+    "neeraj", "nitin", "om", "pankaj", "parth", "pawan", "prakash", "pranav", "prince",
+    "rajesh", "rajat", "rishi", "sagar", "sahil", "sameer", "samir", "sanjay", "saurav",
+    "shankar", "sunil", "swapnil", "tejas", "vikas", "vishnu", "yashwant", "arav", "reyansh",
+    "vivaan", "kabir", "dhruv", "anurag", "arpit", "rishabh", "uttam", "narayan", "mahesh",
+    "naresh", "kamlesh", "brijesh", "pradeep", "kuldeep", "sandeep", "jitendra", "devendra",
+    "narendra", "surendra", "upendra", "yogesh", "ganesh", "ritesh", "hitesh", "nitesh",
+    "subham", "abhinav", "adnan", "arman", "farhan", "imran", "salman", "shahrukh", "sameer",
+    "aamir", "irfan", "zaid", "ali", "umar", "zain", "boy", "ladka", "bhai", "dost"
+)
+
+private val KnownFemaleNames = setOf(
+    "saina", "shaina", "shayna", "sayna", "shayari", "shairi", "priya", "anjali", "neha",
+    "pooja", "puja", "kavya", "shreya", "aarti", "arti", "divya", "sneha", "nisha", "ritika",
+    "muskan", "khushi", "simran", "tanvi", "komal", "ritu", "sapna", "swati", "meera", "radha",
+    "sita", "geeta", "gita", "rekha", "sunita", "anita", "payal", "nidhi", "jyoti", "archana",
+    "bhavna", "chandni", "deepika", "ekta", "fatima", "hema", "isha", "juhi", "kajal", "lakshmi",
+    "laxmi", "mahi", "nancy", "palak", "rani", "sakshi", "tina", "uma", "varsha", "zara",
+    "ayesha", "alia", "shruti", "aditi", "kriti", "rhea", "riya", "diya", "ananya", "saanvi",
+    "sanvi", "myra", "pari", "aanya", "avani", "bhumi", "chhavi", "damini", "eshita", "gauri",
+    "harsha", "ishita", "janvi", "jhanvi", "kanika", "kavita", "kirti", "komal", "lavanya",
+    "madhu", "mamta", "manisha", "megha", "monika", "namrata", "nandini", "neelam", "nikita",
+    "noor", "pallavi", "pragya", "pratibha", "preeti", "priti", "priyanka", "rachna", "radhika",
+    "rashmi", "reena", "renu", "richa", "roshni", "ruchi", "rupali", "sadhna", "saloni",
+    "sangeeta", "saniya", "sania", "sarita", "seema", "shabnam", "shalini", "sheetal", "shikha",
+    "shilpa", "shivani", "shweta", "smita", "sonal", "sonam", "sonia", "sonali", "sudha",
+    "suhani", "sumita", "supriya", "surbhi", "sushma", "tanu", "tanya", "trisha", "tulsi",
+    "urvashi", "vaishali", "vandana", "veena", "vidya", "vijaya", "yamini", "yasmin", "aishwarya",
+    "akanksha", "alka", "amisha", "amrita", "anushka", "aparna", "aradhya", "ashwini", "babita",
+    "charu", "chetna", "deepti", "garima", "gunjan", "himani", "jyotsna", "kalyani", "karishma",
+    "mahima", "mala", "meenal", "mridula", "naina", "navya", "niharika", "nutan", "ojaswi",
+    "pavitra", "poonam", "prerna", "rakhi", "reema", "rimjhim", "savita", "shagun", "sharda",
+    "simi", "smriti", "sobia", "srishti", "sweta", "taruna", "usha", "varnika", "vibha", "zoya",
+    "girl", "ladki", "didi", "behen"
+)
+
 /**
- * Clean, welcoming New Chat hero screen featuring the Namaste illustration exclusively.
- * Once the user sends a message or opens an existing chat, this view disappears completely.
+ * Picks whether to start the New Chat hero crossfade on the Namaste Boy (true)
+ * or Namaste Girl (false) illustration based on the user's first name,
+ * falling back to the active voice gender preference if the name is unknown.
+ */
+private fun detectInitialShowBoy(rawName: String, preferredMale: Boolean): Boolean {
+    val firstToken = rawName
+        .trim()
+        .lowercase()
+        .split(Regex("[\\s._-]+"))
+        .firstOrNull { it.isNotBlank() }
+        ?.filter { it.isLetter() }
+        .orEmpty()
+
+    if (firstToken.isEmpty()) return preferredMale
+    if (firstToken in KnownFemaleNames) return false
+    if (firstToken in KnownMaleNames) return true
+
+    // Gentle heuristic only for unmistakable Indian feminine endings when not in curated list
+    if (firstToken.length >= 4 && (
+            firstToken.endsWith("ika") ||
+            firstToken.endsWith("ita") ||
+            firstToken.endsWith("ini") ||
+            firstToken.endsWith("priya") ||
+            firstToken.endsWith("wati") ||
+            firstToken.endsWith("devi")
+        )
+    ) {
+        return false
+    }
+
+    return preferredMale
+}
+
+/**
+ * Clean, welcoming New Chat hero screen featuring the Namaste Boy & Girl illustrations
+ * exclusively. They start with the portrait matching the user's name/voice preference
+ * and continuously fade in/out smoothly between both. Once chatting starts, this view disappears.
  */
 @Composable
 fun WelcomeView(
@@ -113,10 +199,27 @@ fun WelcomeView(
     selectedPersona: ChatPersona,
     onSelectPersona: (ChatPersona) -> Unit,
     onSuggestionClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    preferredMale: Boolean = true
 ) {
     val extended = ChetiTheme.extended
     val cleanName = userName.trim().ifBlank { "Dost" }
+
+    val initialShowBoy = remember(cleanName, preferredMale) {
+        detectInitialShowBoy(cleanName, preferredMale)
+    }
+    var showBoy by remember(cleanName, preferredMale) {
+        mutableStateOf(initialShowBoy)
+    }
+    var manualFlipTick by remember { mutableIntStateOf(0) }
+
+    // Continuously crossfade smoothly between Namaste Boy and Namaste Girl
+    LaunchedEffect(cleanName, preferredMale, manualFlipTick) {
+        while (true) {
+            delay(3600L)
+            showBoy = !showBoy
+        }
+    }
 
     val floatTransition = rememberInfiniteTransition(label = "namaste_hero_float")
     val floatY by floatTransition.animateFloat(
@@ -165,7 +268,7 @@ fun WelcomeView(
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Large exclusive Namaste hero portrait (only visible on New Chat)
+            // Large exclusive Namaste hero portrait (alternates smoothly between Boy & Girl)
             Box(
                 modifier = Modifier
                     .offset(y = floatY.dp)
@@ -185,18 +288,58 @@ fun WelcomeView(
                         shape = portraitShape
                     )
                     .background(Color.White)
+                    .clickable {
+                        showBoy = !showBoy
+                        manualFlipTick++
+                    }
+                    .testTag("welcome_namaste_hero")
                     .padding(top = 6.dp, start = 4.dp, end = 4.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.cheti_namaste),
-                    contentDescription = "CHETI AI Namaste Welcome",
-                    contentScale = ContentScale.Fit,
+                Crossfade(
+                    targetState = showBoy,
+                    animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    label = "namaste_gender_crossfade",
                     modifier = Modifier.fillMaxSize()
+                ) { isBoy ->
+                    Image(
+                        painter = painterResource(
+                            id = if (isBoy) R.drawable.cheti_namaste_boy else R.drawable.cheti_namaste
+                        ),
+                        contentDescription = if (isBoy) {
+                            "CHETI AI Namaste Boy Welcome"
+                        } else {
+                            "CHETI AI Namaste Girl Welcome"
+                        },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Subtle dual portrait indicator dots (Boy / Girl fade sync)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val activeFirst = initialShowBoy == showBoy
+                Box(
+                    modifier = Modifier
+                        .size(width = if (activeFirst) 18.dp else 6.dp, height = 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (activeFirst) WarmSaffron else WarmGold.copy(alpha = 0.35f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = if (!activeFirst) 18.dp else 6.dp, height = 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (!activeFirst) WarmSaffron else WarmGold.copy(alpha = 0.35f))
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Subtle refined brand pill
             Surface(

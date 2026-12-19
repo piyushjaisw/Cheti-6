@@ -263,3 +263,73 @@ test("Owner can create, query, and delete messages; rejects oversized text, inva
   // Owner delete succeeds
   await assertSucceeds(msgsCol.doc("msg_1").delete());
 });
+
+test("Subscription entitlement is owner read-only; all client writes and cross-user reads denied", async () => {
+  // Seed verified doc with rules disabled (simulating trusted backend Admin SDK)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("subscription")
+      .doc("current")
+      .set({
+        plan: "pro",
+        billingCycle: "yearly",
+        status: "active",
+        razorpaySubscriptionId: "sub_test_123",
+        currentPeriodEndMillis: Date.now() + 86400000,
+        updatedAt: new Date(Date.now() - 1000),
+      });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceSubRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("subscription")
+    .doc("current");
+
+  // Owner can get their own subscription entitlement
+  await assertSucceeds(aliceSubRef.get());
+
+  // Listing subscription collection denied
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("subscription").get()
+  );
+
+  // Client cannot forge/update/delete entitlement
+  await assertFails(
+    aliceSubRef.set({
+      plan: "pro",
+      billingCycle: "yearly",
+      status: "active",
+      razorpaySubscriptionId: "sub_fake",
+      currentPeriodEndMillis: Date.now() + 99999999,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(aliceSubRef.update({ status: "active" }));
+  await assertFails(aliceSubRef.delete());
+
+  // Other user and unauthenticated user cannot read
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("subscription")
+      .doc("current")
+      .get()
+  );
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("subscription")
+      .doc("current")
+      .get()
+  );
+});
+

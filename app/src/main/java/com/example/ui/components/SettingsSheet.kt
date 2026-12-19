@@ -1,6 +1,13 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,15 +33,20 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -64,15 +76,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.AppSettings
 import com.example.data.model.ChatPersona
 import com.example.data.model.ChetiAccentTheme
 import com.example.data.model.CompanionSettings
 import com.example.data.model.GeminiModel
 import com.example.data.model.ReplyLanguage
+import com.example.data.model.SubscriptionState
 import com.example.data.model.VoiceSettings
 import com.example.ui.theme.ChetiTheme
 import kotlinx.coroutines.delay
@@ -95,7 +115,9 @@ fun SettingsSheet(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onDeleteAllChats: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    subscriptionState: SubscriptionState = SubscriptionState(),
+    onOpenSubscription: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = ChetiTheme.extended
@@ -201,6 +223,81 @@ fun SettingsSheet(
                         }
                     }
                 }
+
+                // Discreet Subscription & Plan Status Row
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (subscriptionState.isProActive) {
+                        Color(0xFFF5B014).copy(alpha = if (extended.isDark) 0.14f else 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (subscriptionState.isProActive) {
+                            Color(0xFFF5B014).copy(alpha = 0.55f)
+                        } else {
+                            extended.subtleBorder
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenSubscription)
+                        .testTag("settings_subscription_row")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFFF5B014), Color(0xFFFF7A18))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "Subscription Plan",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = subscriptionState.statusLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Text(
+                                text = if (subscriptionState.isProActive) {
+                                    "Manage, refresh ya billing support"
+                                } else {
+                                    "UPI • Cards • NetBanking — Pro plans dekho"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = extended.mutedText
+                                )
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Manage plan",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Owner & Official Support Card (prominently visible in main Settings)
+                OwnerAndSupportCard()
 
                 // Name Field
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -751,6 +848,199 @@ fun SettingsSheet(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OwnerAndSupportCard() {
+    val context = LocalContext.current
+    val extended = ChetiTheme.extended
+    val ownerName = stringResource(id = R.string.app_owner_name)
+    val supportEmail = stringResource(id = R.string.support_email)
+    val emailSubject = stringResource(id = R.string.support_email_subject)
+    val ownerGold = Color(0xFFF5B014)
+    val ownerSaffron = Color(0xFFFF7A18)
+    val ownerNavy = Color(0xFF0A1428)
+
+    val openSupportEmail: () -> Unit = {
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:$supportEmail")
+            putExtra(Intent.EXTRA_SUBJECT, emailSubject)
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Namaste $ownerName,\n\nMujhe CHETI AI app mein yeh madad / problem aa rahi hai:\n\n"
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val canHandle = intent.resolveActivity(context.packageManager) != null
+        val launched = canHandle && runCatching {
+            context.startActivity(Intent.createChooser(intent, "Support email bhejo"))
+        }.isSuccess
+        if (!launched) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("CHETI AI Support Email", supportEmail))
+            Toast.makeText(
+                context,
+                "Email app nahi mila — $supportEmail copy ho gaya!",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (extended.isDark) ownerNavy else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = 1.5.dp,
+            brush = Brush.linearGradient(listOf(ownerGold, ownerSaffron, ownerGold.copy(alpha = 0.55f)))
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("owner_support_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Custom Luxury PJ Monogram Logo
+                Image(
+                    painter = painterResource(id = R.drawable.img_owner_logo_1797618031856),
+                    contentDescription = "$ownerName Owner Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(listOf(ownerGold, ownerSaffron)),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "OWNER & CREATOR",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (extended.isDark) ownerGold else Color(0xFFB36B00),
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = ownerName,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                color = if (extended.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Verified Owner",
+                            tint = ownerGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "CHETI AI — App Owner & Support",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = if (extended.isDark) Color(0xFFC8D3E8) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                color = ownerGold.copy(alpha = if (extended.isDark) 0.28f else 0.35f)
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "For support, feedback, or issues, email:",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = if (extended.isDark) Color(0xFFD5DEF0) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+                Text(
+                    text = supportEmail,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        color = if (extended.isDark) ownerGold else Color(0xFF9E5A00),
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = openSupportEmail)
+                        .padding(vertical = 4.dp)
+                        .testTag("support_email_text")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = openSupportEmail,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ownerGold,
+                        contentColor = Color(0xFF1A1200)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("support_email_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Email,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Mail Bhejo", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("CHETI AI Support Email", supportEmail))
+                        Toast.makeText(context, "Support email copy ho gaya!", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ownerGold.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("copy_support_email_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "Support email copy karo",
+                        tint = if (extended.isDark) ownerGold else Color(0xFF9E5A00),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Copy",
+                        color = if (extended.isDark) ownerGold else Color(0xFF9E5A00),
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

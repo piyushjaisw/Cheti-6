@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.AttachFile
@@ -46,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +87,9 @@ fun ChatComposer(
     onRemoveAttachment: (String) -> Unit,
     onMicClick: () -> Unit,
     onLiveVoiceClick: () -> Unit = {},
+    onOpenImageGenerator: () -> Unit = {},
+    imageModeEnabled: Boolean = false,
+    onToggleImageMode: () -> Unit = {},
     applyNavigationBarsInset: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -192,9 +197,14 @@ fun ChatComposer(
                     ) {
                         if (text.isEmpty()) {
                             Text(
-                                text = "Apna sawaal likho ya mic dabao...",
+                                text = if (imageModeEnabled) {
+                                    "Image describe karo (Free API)..."
+                                } else {
+                                    "Apna sawaal likho ya /image ..."
+                                },
                                 style = MaterialTheme.typography.bodyLarge.copy(
-                                    color = extended.mutedText
+                                    color = if (imageModeEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    else extended.mutedText
                                 )
                             )
                         }
@@ -285,6 +295,63 @@ fun ChatComposer(
                                     contentDescription = "Live Voice Conversation shuru karo",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onOpenImageGenerator,
+                            modifier = Modifier.testTag("open_image_gen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = "AI Image Generator kholo",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+
+                        Surface(
+                            onClick = onToggleImageMode,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (imageModeEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (imageModeEnabled) MaterialTheme.colorScheme.primary
+                                else extended.subtleBorder
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("image_mode_toggle_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = if (imageModeEnabled) "Image mode band karo" else "Free Image mode on karo",
+                                    tint = if (imageModeEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (imageModeEnabled) "Image ON" else "Image",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (imageModeEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
                                 )
                             }
                         }

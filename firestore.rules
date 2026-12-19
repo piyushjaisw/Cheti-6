@@ -156,6 +156,13 @@ service cloud.firestore {
           allow delete: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
         }
       }
+
+      // Subscription entitlement (owner read-only; written ONLY by trusted backend Admin SDK)
+      match /subscription/{subId} {
+        allow get: if isOwner(userId) && isValidId(subId);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
     }
   }
 }

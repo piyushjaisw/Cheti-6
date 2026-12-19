@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -93,6 +94,9 @@ fun ChatDrawerContent(
     onDeleteChat: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
+    isProActive: Boolean = false,
+    planLabel: String = "Free Plan",
+    onOpenSubscription: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = ChetiTheme.extended
@@ -379,6 +383,65 @@ fun ChatDrawerContent(
         Spacer(modifier = Modifier.height(6.dp))
         HorizontalDivider(color = extended.subtleBorder)
         Spacer(modifier = Modifier.height(10.dp))
+
+        // Subscription / Upgrade to Pro Entry Card
+        Surface(
+            onClick = onOpenSubscription,
+            shape = RoundedCornerShape(14.dp),
+            color = if (isProActive) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            },
+            border = BorderStroke(
+                1.dp,
+                if (isProActive) extended.subtleBorder
+                else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .testTag("drawer_subscription_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isProActive) MaterialTheme.colorScheme.surfaceVariant
+                            else MaterialTheme.colorScheme.primary
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WorkspacePremium,
+                        contentDescription = null,
+                        tint = if (isProActive) MaterialTheme.colorScheme.primary else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isProActive) "CHETI AI Pro" else "Upgrade to Pro",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                    Text(
+                        text = if (isProActive) "$planLabel • Manage" else "Monthly & Yearly plans • Razorpay",
+                        style = MaterialTheme.typography.labelSmall.copy(color = extended.mutedText)
+                    )
+                }
+            }
+        }
 
         // Bottom Profile, Settings & Sign Out Footer
         Surface(

@@ -36,4 +36,8 @@
     <string name="file_too_large">File 8 MB se badi nahi honi chahiye.</string>
     <string name="unsupported_file">Sirf images ya txt, md, csv, json, html, css, js, py files supported hain.</string>
     <string name="default_user_name">Dost</string>
+    <string name="app_owner_name">Piyush Jaiswal</string>
+    <string name="support_email">p63685830@gmail.com</string>
+    <string name="support_section_label">Owner &amp; Support</string>
+    <string name="support_email_subject">CHETI AI Support / Problem Report</string>
 </resources>

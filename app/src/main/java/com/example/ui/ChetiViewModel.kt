@@ -5,11 +5,14 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.CompanionStore
+import com.example.data.local.CreatorDraft
+import com.example.data.local.CreatorDraftStore
 import com.example.data.local.DailyItemType
 import com.example.data.local.DailyLifeItem
 import com.example.data.local.DailyLifeStore
 import com.example.data.local.LearningProgress
 import com.example.data.local.SettingsStore
+import com.example.data.local.UsageQuotaStore
 import com.example.data.model.AiExpert
 import com.example.data.model.AppSettings
 import com.example.data.model.AttachmentItem
@@ -31,21 +34,38 @@ import com.example.data.model.VoicePlaybackState
 import com.example.data.model.VoiceSettings
 import com.example.data.model.VoiceSpeed
 import com.example.data.model.VoiceStylePreset
+import com.example.data.model.BillingCycle
+import com.example.data.model.PaywallReason
+import com.example.data.model.SubscriptionState
+import com.example.data.model.UsageQuotaState
+import com.example.data.remote.CreateSubscriptionResult
 import com.example.data.remote.FirestoreChatRepository
+import com.example.data.remote.FreeImageClient
+import com.example.data.remote.GeminiImageClient
 import com.example.data.remote.GeminiStreamResult
 import com.example.data.remote.GeminiStreamingClient
+import com.example.data.remote.ImageGenResult
+import com.example.data.remote.ImageStylePreset
+import com.example.data.remote.SubscriptionRepository
+import com.example.data.remote.VerifySubscriptionResult
 import com.example.data.util.AttachmentHelper
 import com.example.data.util.AttachmentLoadResult
 import com.example.data.util.ChetiSpeechHelper
 import com.example.data.util.ChetiVoiceManager
 import com.example.data.util.ConnectivityMonitor
 import com.example.data.util.DeviceStatusSnapshot
+import com.example.data.util.ImageStorageHelper
 import com.example.data.util.MemoryCandidate
 import com.example.data.util.MoodAndCommandEngine
 import com.example.data.util.PhoneAssistantHelper
+import com.example.data.util.RazorpayPaymentBridge
+import com.example.data.util.RazorpayPaymentEvent
 import com.example.data.util.SpecialVoiceCommand
 import com.example.data.util.TaskReminderScheduler
 import com.example.ui.components.CreatorModule
+import com.example.ui.components.InChatSearchFilter
+import com.example.ui.components.InChatSearchMatch
+import android.app.Activity
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -93,12 +113,17 @@ class ChetiViewModel(
 ) : ViewModel() {
 
     private val repository = FirestoreChatRepository(db = db, appContext = appContext, uid = uid)
+    private val subscriptionRepository = SubscriptionRepository(db = db, uid = uid)
+    private val usageQuotaStore = UsageQuotaStore(appContext, uid)
     private val settingsStore = SettingsStore(appContext)
     private val companionStore = CompanionStore(appContext)
     private val dailyLifeStore = DailyLifeStore(appContext)
+    private val creatorDraftStore = CreatorDraftStore(appContext)
     private val phoneAssistant = PhoneAssistantHelper(appContext)
     private val connectivityMonitor = ConnectivityMonitor(appContext)
     private val geminiClient = GeminiStreamingClient()
+    private val imageClient = GeminiImageClient()
+    private val freeImageClient = FreeImageClient()
     val speechHelper = ChetiSpeechHelper(appContext)
     val voiceManager = ChetiVoiceManager(
         context = appContext,
@@ -107,6 +132,13 @@ class ChetiViewModel(
     )
 
     val isOnline: StateFlow<Boolean> = connectivityMonitor.isOnline
+
+    val creatorDrafts: StateFlow<List<CreatorDraft>> = creatorDraftStore.draftsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
 
     val dailyLifeItems: StateFlow<List<DailyLifeItem>> = dailyLifeStore.itemsFlow
         .stateIn(
@@ -122,7 +154,16 @@ class ChetiViewModel(
             initialValue = LearningProgress()
         )
 
-    private val _deviceStatus = MutableStateFlow(phoneAssistant.getDeviceStatus())
+    private val _deviceStatus = MutableStateFlow(
+        DeviceStatusSnapshot(
+            batteryPercent = -1,
+            isCharging = false,
+            isOnline = true,
+            networkLabel = "Checking...",
+            flashlightAvailable = false,
+            flashlightOn = false
+        )
+    )
     val deviceStatus: StateFlow<DeviceStatusSnapshot> = _deviceStatus.asStateFlow()
 
     val voiceSettings: StateFlow<VoiceSettings> = settingsStore.voiceSettingsFlow
@@ -219,12 +260,121 @@ class ChetiViewModel(
     private val _pendingMemoryCandidate = MutableStateFlow<MemoryCandidate?>(null)
     val pendingMemoryCandidate: StateFlow<MemoryCandidate?> = _pendingMemoryCandidate.asStateFlow()
 
+    val isBillingConfigured: Boolean get() = subscriptionRepository.isBillingConfigured
+
+    val usageQuota: StateFlow<UsageQuotaState> = usageQuotaStore.quotaFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UsageQuotaState()
+        )
+
+    val subscriptionState: StateFlow<SubscriptionState> = subscriptionRepository.observeSubscription()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(SubscriptionState())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SubscriptionState()
+        )
+
+    private val _showPaywallSheet = MutableStateFlow(false)
+    val showPaywallSheet: StateFlow<Boolean> = _showPaywallSheet.asStateFlow()
+
+    private val _paywallReason = MutableStateFlow(PaywallReason.MANUAL_MANAGE)
+    val paywallReason: StateFlow<PaywallReason> = _paywallReason.asStateFlow()
+
+    private val _paywallProcessing = MutableStateFlow(false)
+    val paywallProcessing: StateFlow<Boolean> = _paywallProcessing.asStateFlow()
+
+    private val _paywallMessage = MutableStateFlow<String?>(null)
+    val paywallMessage: StateFlow<String?> = _paywallMessage.asStateFlow()
+
+    private val _paywallIsError = MutableStateFlow(false)
+    val paywallIsError: StateFlow<Boolean> = _paywallIsError.asStateFlow()
+
+    // --- AI Image Generation Studio & Inline Chat Image State ---
+    private val _showImageGenSheet = MutableStateFlow(false)
+    val showImageGenSheet: StateFlow<Boolean> = _showImageGenSheet.asStateFlow()
+
+    private val _imageGenPrompt = MutableStateFlow("")
+    val imageGenPrompt: StateFlow<String> = _imageGenPrompt.asStateFlow()
+
+    private val _imageGenStyle = MutableStateFlow(ImageStylePreset.REALISTIC)
+    val imageGenStyle: StateFlow<ImageStylePreset> = _imageGenStyle.asStateFlow()
+
+    private val _imageGenInputPath = MutableStateFlow<String?>(null)
+    val imageGenInputPath: StateFlow<String?> = _imageGenInputPath.asStateFlow()
+
+    private val _imageGenOutputAttachment = MutableStateFlow<AttachmentItem?>(null)
+    val imageGenOutputAttachment: StateFlow<AttachmentItem?> = _imageGenOutputAttachment.asStateFlow()
+
+    private val _imageGenLoading = MutableStateFlow(false)
+    val imageGenLoading: StateFlow<Boolean> = _imageGenLoading.asStateFlow()
+
+    private val _imageGenError = MutableStateFlow<String?>(null)
+    val imageGenError: StateFlow<String?> = _imageGenError.asStateFlow()
+
+    private val _isGeneratingImageInChat = MutableStateFlow(false)
+    val isGeneratingImageInChat: StateFlow<Boolean> = _isGeneratingImageInChat.asStateFlow()
+
+    private val _imageModeEnabled = MutableStateFlow(false)
+    val imageModeEnabled: StateFlow<Boolean> = _imageModeEnabled.asStateFlow()
+
     private var liveSessionActive = false
     private var liveSessionPaused = false
     private var liveListenJob: Job? = null
     private var liveSilentRetryCount = 0
 
     private val fallbackName = initialDisplayName.ifBlank { "Dost" }
+
+    init {
+        // Populate hardware status off the main thread so initial SurfaceSyncGroup never stalls
+        viewModelScope.launch(Dispatchers.IO) {
+            _deviceStatus.value = runCatching { phoneAssistant.getDeviceStatus() }
+                .getOrElse { _deviceStatus.value }
+        }
+        viewModelScope.launch {
+            RazorpayPaymentBridge.events.collect { event ->
+                when (event) {
+                    is RazorpayPaymentEvent.Success -> {
+                        _paywallProcessing.value = true
+                        _paywallIsError.value = false
+                        _paywallMessage.value = "Payment verify ho raha hai..."
+                        when (val verify = subscriptionRepository.verifySubscription(
+                            paymentId = event.paymentId,
+                            subscriptionId = event.subscriptionId,
+                            signature = event.signature
+                        )) {
+                            is VerifySubscriptionResult.Verified -> {
+                                subscriptionRepository.refreshSubscription()
+                                _paywallIsError.value = false
+                                _paywallMessage.value = verify.message
+                                emitToast(verify.message)
+                            }
+                            is VerifySubscriptionResult.Failed -> {
+                                _paywallIsError.value = true
+                                _paywallMessage.value = verify.message
+                                emitToast(verify.message)
+                            }
+                        }
+                        _paywallProcessing.value = false
+                    }
+                    is RazorpayPaymentEvent.Error -> {
+                        _paywallProcessing.value = false
+                        _paywallIsError.value = !event.cancelled
+                        _paywallMessage.value = event.message
+                        emitToast(event.message)
+                    }
+                }
+            }
+        }
+    }
 
     val settings: StateFlow<AppSettings> = repository.observeSettings(fallbackName)
         .onEach { remote ->
@@ -317,18 +467,92 @@ class ChetiViewModel(
     private val _inChatSearchQuery = MutableStateFlow("")
     val inChatSearchQuery: StateFlow<String> = _inChatSearchQuery.asStateFlow()
 
-    val inChatMatchIds: StateFlow<List<String>> = combine(
+    private val _inChatSearchFilter = MutableStateFlow(InChatSearchFilter.ALL)
+    val inChatSearchFilter: StateFlow<InChatSearchFilter> = _inChatSearchFilter.asStateFlow()
+
+    val inChatMatchItems: StateFlow<List<InChatSearchMatch>> = combine(
         currentMessages,
-        _inChatSearchQuery
-    ) { messages, query ->
+        _inChatSearchQuery,
+        _inChatSearchFilter
+    ) { messages, query, filter ->
         val q = query.trim()
-        if (q.isEmpty()) emptyList()
-        else messages.filter { it.text.contains(q, ignoreCase = true) }.map { it.id }
+        if (q.isEmpty()) return@combine emptyList()
+        messages.mapNotNull { msg ->
+            val roleOk = when (filter) {
+                InChatSearchFilter.ALL -> true
+                InChatSearchFilter.USER -> msg.role == MessageRole.USER
+                InChatSearchFilter.AI -> msg.role == MessageRole.MODEL
+            }
+            if (!roleOk) return@mapNotNull null
+
+            val normalizedText = msg.text.replace(Regex("\\s+"), " ").trim()
+            val textIdx = normalizedText.indexOf(q, ignoreCase = true)
+            if (textIdx >= 0) {
+                val (snippet, start, end) = extractSearchSnippet(normalizedText, textIdx, q.length)
+                return@mapNotNull InChatSearchMatch(
+                    messageId = msg.id,
+                    role = msg.role,
+                    snippet = snippet,
+                    matchStart = start,
+                    matchEnd = end,
+                    timestamp = msg.timestamp
+                )
+            }
+
+            val attMatch = msg.attachments.firstOrNull { att ->
+                att.name.contains(q, ignoreCase = true) || att.textContent.contains(q, ignoreCase = true)
+            }
+            if (attMatch != null) {
+                val sourceText = if (attMatch.name.contains(q, ignoreCase = true)) {
+                    attMatch.name
+                } else {
+                    attMatch.textContent.replace(Regex("\\s+"), " ").trim()
+                }
+                val idx = sourceText.indexOf(q, ignoreCase = true).coerceAtLeast(0)
+                val (snippet, start, end) = extractSearchSnippet(sourceText, idx, q.length)
+                return@mapNotNull InChatSearchMatch(
+                    messageId = msg.id,
+                    role = msg.role,
+                    snippet = snippet,
+                    matchStart = start,
+                    matchEnd = end,
+                    timestamp = msg.timestamp,
+                    matchSource = if (attMatch.isImage) "Image" else "File"
+                )
+            }
+
+            val srcMatch = msg.sources.firstOrNull { it.title.contains(q, ignoreCase = true) }
+            if (srcMatch != null) {
+                val idx = srcMatch.title.indexOf(q, ignoreCase = true).coerceAtLeast(0)
+                val (snippet, start, end) = extractSearchSnippet(srcMatch.title, idx, q.length)
+                return@mapNotNull InChatSearchMatch(
+                    messageId = msg.id,
+                    role = msg.role,
+                    snippet = snippet,
+                    matchStart = start,
+                    matchEnd = end,
+                    timestamp = msg.timestamp,
+                    matchSource = "Source"
+                )
+            }
+
+            null
+        }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
+
+    val inChatMatchIds: StateFlow<List<String>> = combine(
+        inChatMatchItems,
+        _inChatSearchQuery
+    ) { items, _ -> items.map { it.messageId } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
 
     private val _activeMatchIndex = MutableStateFlow(0)
     val activeMatchIndex: StateFlow<Int> = _activeMatchIndex.asStateFlow()
@@ -361,13 +585,22 @@ class ChetiViewModel(
         _inChatSearchOpen.value = next
         if (!next) {
             _inChatSearchQuery.value = ""
+            _inChatSearchFilter.value = InChatSearchFilter.ALL
             _activeMatchIndex.value = 0
         }
     }
 
     fun updateInChatSearchQuery(query: String) {
         _inChatSearchQuery.value = query
-        _activeMatchIndex.value = 0
+        // Default to the most recent match when searching inside long threads
+        val count = countMatches(query, _inChatSearchFilter.value)
+        _activeMatchIndex.value = if (count > 0) count - 1 else 0
+    }
+
+    fun setInChatSearchFilter(filter: InChatSearchFilter) {
+        _inChatSearchFilter.value = filter
+        val count = countMatches(_inChatSearchQuery.value, filter)
+        _activeMatchIndex.value = if (count > 0) count - 1 else 0
     }
 
     fun nextSearchMatch() {
@@ -380,6 +613,51 @@ class ChetiViewModel(
         val total = inChatMatchIds.value.size
         if (total == 0) return
         _activeMatchIndex.value = (_activeMatchIndex.value - 1 + total) % total
+    }
+
+    fun jumpToSearchMatch(messageId: String) {
+        val idx = inChatMatchIds.value.indexOf(messageId)
+        if (idx >= 0) {
+            _activeMatchIndex.value = idx
+        }
+    }
+
+    private fun countMatches(query: String, filter: InChatSearchFilter): Int {
+        val q = query.trim()
+        if (q.isEmpty()) return 0
+        return currentMessages.value.count { msg ->
+            val roleOk = when (filter) {
+                InChatSearchFilter.ALL -> true
+                InChatSearchFilter.USER -> msg.role == MessageRole.USER
+                InChatSearchFilter.AI -> msg.role == MessageRole.MODEL
+            }
+            roleOk && (
+                msg.text.contains(q, ignoreCase = true) ||
+                    msg.attachments.any {
+                        it.name.contains(q, ignoreCase = true) ||
+                            it.textContent.contains(q, ignoreCase = true)
+                    } ||
+                    msg.sources.any { it.title.contains(q, ignoreCase = true) }
+                )
+        }
+    }
+
+    private fun extractSearchSnippet(
+        text: String,
+        matchIndex: Int,
+        matchLength: Int,
+        windowRadius: Int = 46
+    ): Triple<String, Int, Int> {
+        if (text.isEmpty()) return Triple("", 0, 0)
+        val safeStart = (matchIndex - windowRadius).coerceAtLeast(0)
+        val safeEnd = (matchIndex + matchLength + windowRadius).coerceAtMost(text.length)
+        val prefix = if (safeStart > 0) "…" else ""
+        val suffix = if (safeEnd < text.length) "…" else ""
+        val body = text.substring(safeStart, safeEnd)
+        val snippet = "$prefix$body$suffix"
+        val relStart = prefix.length + (matchIndex - safeStart).coerceAtLeast(0)
+        val relEnd = (relStart + matchLength).coerceAtMost(snippet.length)
+        return Triple(snippet, relStart, relEnd)
     }
 
     fun openSettings() {
@@ -441,6 +719,7 @@ class ChetiViewModel(
         _followUpSuggestions.value = emptyList()
         _inChatSearchOpen.value = false
         _inChatSearchQuery.value = ""
+        _inChatSearchFilter.value = InChatSearchFilter.ALL
         _activeMatchIndex.value = 0
     }
 
@@ -453,6 +732,7 @@ class ChetiViewModel(
         _followUpSuggestions.value = emptyList()
         _inChatSearchOpen.value = false
         _inChatSearchQuery.value = ""
+        _inChatSearchFilter.value = InChatSearchFilter.ALL
         _activeMatchIndex.value = 0
     }
 
@@ -1057,6 +1337,15 @@ class ChetiViewModel(
         val attachments = if (overrideText == null) _pendingAttachments.value else emptyList()
         if (text.isEmpty() && attachments.isEmpty()) return
 
+        // Check daily message limit before consuming a prompt
+        val sub = subscriptionState.value
+        val quota = usageQuota.value
+        if (quota.messagesUsedToday >= sub.dailyMessageLimit) {
+            if (isLiveVoiceTurn) _liveVoicePhase.value = LiveVoicePhase.IDLE
+            openPaywall(PaywallReason.MESSAGE_LIMIT)
+            return
+        }
+
         if (overrideText == null) {
             _composerText.value = ""
             _pendingAttachments.value = emptyList()
@@ -1064,6 +1353,7 @@ class ChetiViewModel(
         _followUpSuggestions.value = emptyList()
         extrasJob?.cancel()
         voiceManager.stop()
+        viewModelScope.launch { usageQuotaStore.incrementMessageCount() }
 
         // Privacy-first: detect personal facts locally and ask user before saving
         val comp = companionSettings.value
@@ -1112,6 +1402,27 @@ class ChetiViewModel(
             val saveRes = repository.saveMessage(userMsg)
             if (saveRes.isFailure) {
                 emitToast("Message save nahi ho paya.")
+            }
+
+            // Route Image Mode toggle, /image command, or detected image requests directly to image generation
+            val attachedImage = attachments.firstOrNull { it.isImage && !it.localPreviewUri.isNullOrBlank() }
+            val imagePrompt = when {
+                isLiveVoiceTurn || text.isBlank() -> null
+                _imageModeEnabled.value -> text.removePrefix("/image ").trim().ifBlank { text }
+                else -> GeminiImageClient.detectImageGenerationIntent(
+                    rawText = text,
+                    hasAttachedImage = attachedImage != null
+                )
+            }
+
+            if (imagePrompt != null) {
+                runImageGenerationInChat(
+                    chatId = chatId,
+                    prompt = imagePrompt,
+                    style = GeminiImageClient.inferStyleFromPrompt(imagePrompt),
+                    inputImagePath = attachedImage?.localPreviewUri
+                )
+                return@launch
             }
 
             val history = repository.getMessagesSnapshot(chatId).ifEmpty { listOf(userMsg) }
@@ -1558,7 +1869,10 @@ class ChetiViewModel(
     }
 
     fun refreshDeviceStatus() {
-        _deviceStatus.value = phoneAssistant.getDeviceStatus()
+        viewModelScope.launch(Dispatchers.IO) {
+            _deviceStatus.value = runCatching { phoneAssistant.getDeviceStatus() }
+                .getOrElse { _deviceStatus.value }
+        }
     }
 
     fun toggleFlashlight() {
@@ -1609,19 +1923,146 @@ class ChetiViewModel(
         _showCreatorSheet.value = false
     }
 
-    fun generateCreatorContent(module: CreatorModule, topic: String) {
+    fun generateCreatorContent(
+        module: CreatorModule,
+        topic: String,
+        optionsSummary: String = "",
+        extraInstruction: String = ""
+    ) {
         if (_creatorLoading.value) return
+        val sub = subscriptionState.value
+        val quota = usageQuota.value
+        if (quota.creatorGenerationsToday >= sub.dailyCreatorLimit) {
+            openPaywall(PaywallReason.CREATOR_LIMIT)
+            return
+        }
         _creatorLoading.value = true
         _creatorOutput.value = ""
         viewModelScope.launch {
+            usageQuotaStore.incrementCreatorCount()
+            val prompt = buildString {
+                appendLine("Topic: $topic")
+                if (extraInstruction.isNotBlank()) {
+                    appendLine("Requirements: $extraInstruction")
+                }
+                appendLine()
+                appendLine("Format cleanly with clear markdown headings and ready-to-use output.")
+            }
             val result = geminiClient.generateSuperToolText(
-                prompt = "Topic: $topic\n\nPlease respond cleanly in Hinglish/English with headings.",
+                prompt = prompt,
                 systemInstruction = module.systemPrompt,
                 temperature = 0.85f
             )
             result.onSuccess { _creatorOutput.value = it }
                 .onFailure { err -> emitToast(err.message ?: "Generate nahi ho paya.") }
             _creatorLoading.value = false
+        }
+    }
+
+    fun saveCreatorDraft(
+        module: CreatorModule,
+        title: String,
+        content: String,
+        metaSummary: String
+    ) {
+        viewModelScope.launch {
+            creatorDraftStore.saveDraft(
+                moduleKey = module.key,
+                moduleLabel = module.label,
+                title = title,
+                content = content,
+                metaSummary = metaSummary
+            )
+            emitToast("${module.label} draft save ho gaya!")
+        }
+    }
+
+    fun deleteCreatorDraft(id: String) {
+        viewModelScope.launch {
+            creatorDraftStore.deleteDraft(id)
+            emitToast("Draft delete ho gaya.")
+        }
+    }
+
+    // --- Subscription & Razorpay Checkout Actions ---
+    fun openPaywall(reason: PaywallReason) {
+        _paywallReason.value = reason
+        _paywallMessage.value = null
+        _paywallIsError.value = false
+        _showPaywallSheet.value = true
+    }
+
+    fun closePaywall() {
+        _showPaywallSheet.value = false
+        _paywallMessage.value = null
+        _paywallIsError.value = false
+    }
+
+    fun startRazorpayCheckout(activity: Activity?, billingCycle: BillingCycle) {
+        if (_paywallProcessing.value) return
+        if (activity == null) {
+            _paywallIsError.value = true
+            _paywallMessage.value = "Checkout screen open nahi ho paya. Dobara try karo."
+            return
+        }
+        _paywallProcessing.value = true
+        _paywallIsError.value = false
+        _paywallMessage.value = "Razorpay order ready ho raha hai..."
+
+        viewModelScope.launch {
+            when (val created = subscriptionRepository.createSubscription(billingCycle)) {
+                is CreateSubscriptionResult.Ready -> {
+                    val launched = RazorpayPaymentBridge.openSubscriptionCheckout(
+                        activity = activity,
+                        keyId = created.razorpayKeyId,
+                        subscriptionId = created.subscriptionId,
+                        billingCycle = billingCycle,
+                        userEmail = userEmail,
+                        userName = settings.value.userName
+                    )
+                    if (launched.isFailure) {
+                        _paywallProcessing.value = false
+                        _paywallIsError.value = true
+                        _paywallMessage.value = "Razorpay checkout open nahi ho paya. Dobara try karo."
+                    } else {
+                        _paywallMessage.value = "Razorpay checkout mein payment complete karo..."
+                    }
+                }
+                is CreateSubscriptionResult.NotConfigured -> {
+                    _paywallProcessing.value = false
+                    _paywallIsError.value = true
+                    _paywallMessage.value = created.message
+                }
+                is CreateSubscriptionResult.Failed -> {
+                    _paywallProcessing.value = false
+                    _paywallIsError.value = true
+                    _paywallMessage.value = created.message
+                }
+            }
+        }
+    }
+
+    fun refreshSubscriptionStatus() {
+        if (_paywallProcessing.value) return
+        _paywallProcessing.value = true
+        _paywallIsError.value = false
+        viewModelScope.launch {
+            val result = subscriptionRepository.refreshSubscription()
+            result.onSuccess { sub ->
+                val msg = if (sub.isProActive) {
+                    "CHETI AI Pro active hai!"
+                } else {
+                    "Current plan: ${sub.statusLabel}"
+                }
+                _paywallMessage.value = msg
+                _paywallIsError.value = false
+                emitToast(msg)
+            }.onFailure {
+                val msg = "Plan status refresh nahi ho paya. Internet check karo."
+                _paywallMessage.value = msg
+                _paywallIsError.value = true
+            }
+            _paywallProcessing.value = false
         }
     }
 
@@ -1711,6 +2152,298 @@ class ChetiViewModel(
             text = clean,
             isLiveMode = false
         )
+    }
+
+    // --- AI Image Generation & Editing Studio ---
+    fun openImageGenerator(prefillPrompt: String = "") {
+        if (prefillPrompt.isNotBlank()) {
+            _imageGenPrompt.value = prefillPrompt
+        } else if (_imageGenPrompt.value.isBlank() && _composerText.value.isNotBlank()) {
+            _imageGenPrompt.value = _composerText.value.trim()
+        }
+        _imageGenError.value = null
+        _showImageGenSheet.value = true
+    }
+
+    fun closeImageGenerator() {
+        _showImageGenSheet.value = false
+    }
+
+    fun updateImageGenPrompt(value: String) {
+        _imageGenPrompt.value = value
+        if (_imageGenError.value != null) _imageGenError.value = null
+    }
+
+    fun updateImageGenStyle(style: ImageStylePreset) {
+        _imageGenStyle.value = style
+    }
+
+    fun setImageGenInputUri(uri: Uri) {
+        viewModelScope.launch {
+            ImageStorageHelper.copyPickedImageToAppCache(appContext, uri)
+                .onSuccess { cachedPath ->
+                    _imageGenInputPath.value = cachedPath
+                    _imageGenError.value = null
+                    emitToast("Photo upload ho gayi! Ab edit instruction likho.")
+                }
+                .onFailure {
+                    emitToast("Photo load nahi ho payi. Dusri image try karo.")
+                }
+        }
+    }
+
+    fun clearImageGenInputImage() {
+        _imageGenInputPath.value = null
+    }
+
+    fun toggleImageMode() {
+        val next = !_imageModeEnabled.value
+        _imageModeEnabled.value = next
+        emitToast(if (next) "Free Image Mode ON — prompt likh ke bhejo!" else "Chat Mode wapas ON.")
+    }
+
+    fun generateImageInStudio() {
+        if (_imageGenLoading.value) return
+        val prompt = _imageGenPrompt.value.trim()
+        if (prompt.isEmpty()) {
+            _imageGenError.value = "Image banane ke liye pehle prompt likho."
+            return
+        }
+
+        val sub = subscriptionState.value
+        val quota = usageQuota.value
+        if (quota.imagesGeneratedToday >= sub.dailyImageLimit) {
+            val friendly = if (sub.isProActive) {
+                "Aaj ka Pro image limit (${sub.dailyImageLimit}/day) poora ho gaya hai. Kal phir milega!"
+            } else {
+                "Aaj ki ${sub.dailyImageLimit} free AI images use ho gayi hain. Kal phir free quota milega ya Pro upgrade karo."
+            }
+            _imageGenError.value = friendly
+            if (!sub.isProActive) openPaywall(PaywallReason.IMAGE_LIMIT)
+            return
+        }
+
+        val style = _imageGenStyle.value
+        val inputPath = _imageGenInputPath.value
+        _imageGenLoading.value = true
+        _imageGenError.value = null
+
+        viewModelScope.launch {
+            val inputBitmap = inputPath?.let {
+                ImageStorageHelper.loadScaledBitmapFromPathOrUri(appContext, it, maxSidePx = 1024)
+            }
+
+            // Use FreeImageClient (zero-key, no Blaze plan required) for text-to-image;
+            // use GeminiImageClient for uploaded-photo editing / background replacement.
+            val res = if (inputBitmap != null) {
+                imageClient.generateOrEditImage(prompt, style, inputBitmap)
+            } else {
+                freeImageClient.generateImage(prompt, style)
+            }
+
+            when (res) {
+                is ImageGenResult.Success -> {
+                    usageQuotaStore.incrementImageCount()
+                    ImageStorageHelper.saveGeneratedBitmapToAppStorage(
+                        context = appContext,
+                        bitmap = res.bitmap,
+                        promptHint = res.effectivePrompt
+                    ).onSuccess { att ->
+                        _imageGenOutputAttachment.value = att
+                        _imageGenError.value = null
+                    }.onFailure { err ->
+                        _imageGenError.value = err.message ?: "Generated image save nahi ho payi."
+                    }
+                }
+                is ImageGenResult.QuotaExceeded -> {
+                    _imageGenError.value = res.message
+                    emitToast(res.message)
+                }
+                is ImageGenResult.Error -> {
+                    _imageGenError.value = res.message
+                }
+            }
+            _imageGenLoading.value = false
+        }
+    }
+
+    fun sendStudioImageToChat() {
+        val attachment = _imageGenOutputAttachment.value ?: return
+        val prompt = _imageGenPrompt.value.trim()
+        val style = _imageGenStyle.value
+        _showImageGenSheet.value = false
+
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val chatId = _currentChatId.value ?: UUID.randomUUID().toString().also { newId ->
+                val cleanTitle = prompt.replace("\n", " ").trim().take(54).ifBlank { "AI Image" }
+                val createRes = repository.createChat(
+                    ChatSession(id = newId, title = cleanTitle, createdAt = now, updatedAt = now)
+                )
+                if (createRes.isFailure) {
+                    emitToast("Chat create nahi ho payi.")
+                    return@launch
+                }
+                _currentChatId.value = newId
+            }
+
+            if (prompt.isNotBlank()) {
+                repository.saveMessage(
+                    ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        chatId = chatId,
+                        role = MessageRole.USER,
+                        text = prompt,
+                        timestamp = now
+                    )
+                )
+            }
+
+            repository.saveMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    chatId = chatId,
+                    role = MessageRole.MODEL,
+                    text = "Ye rahi aapki **${style.label}** AI image!",
+                    attachments = listOf(attachment),
+                    timestamp = now + 1
+                )
+            )
+        }
+    }
+
+    private suspend fun runImageGenerationInChat(
+        chatId: String,
+        prompt: String,
+        style: ImageStylePreset,
+        inputImagePath: String?
+    ) {
+        if (_isGeneratingImageInChat.value) return
+        val sub = subscriptionState.value
+        val quota = usageQuota.value
+        if (quota.imagesGeneratedToday >= sub.dailyImageLimit) {
+            val msg = if (sub.isProActive) {
+                "Aaj ka Pro image quota (${sub.dailyImageLimit}/day) poora ho gaya hai. Kal dobara try karo!"
+            } else {
+                "Aaj ki ${sub.dailyImageLimit} free AI images poori ho gayi hain. Kal phir 3 free milengi, ya Pro se 25 images/day banao."
+            }
+            repository.saveMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    chatId = chatId,
+                    role = MessageRole.MODEL,
+                    text = msg,
+                    timestamp = System.currentTimeMillis(),
+                    isError = true
+                )
+            )
+            if (!sub.isProActive) openPaywall(PaywallReason.IMAGE_LIMIT)
+            return
+        }
+
+        _isGeneratingImageInChat.value = true
+        try {
+            val inputBitmap = inputImagePath?.let {
+                ImageStorageHelper.loadScaledBitmapFromPathOrUri(appContext, it, maxSidePx = 1024)
+            }
+            val res = if (inputBitmap != null) {
+                imageClient.generateOrEditImage(prompt, style, inputBitmap)
+            } else {
+                freeImageClient.generateImage(prompt, style)
+            }
+            when (res) {
+                is ImageGenResult.Success -> {
+                    usageQuotaStore.incrementImageCount()
+                    ImageStorageHelper.saveGeneratedBitmapToAppStorage(
+                        context = appContext,
+                        bitmap = res.bitmap,
+                        promptHint = res.effectivePrompt
+                    ).onSuccess { att ->
+                        repository.saveMessage(
+                            ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                chatId = chatId,
+                                role = MessageRole.MODEL,
+                                text = "Lo, aapki **${style.label}** image ready hai!",
+                                attachments = listOf(att),
+                                timestamp = System.currentTimeMillis()
+                            )
+                        )
+                    }.onFailure { err ->
+                        repository.saveMessage(
+                            ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                chatId = chatId,
+                                role = MessageRole.MODEL,
+                                text = err.message ?: "Image save nahi ho payi.",
+                                timestamp = System.currentTimeMillis(),
+                                isError = true
+                            )
+                        )
+                    }
+                }
+                is ImageGenResult.QuotaExceeded -> {
+                    repository.saveMessage(
+                        ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            chatId = chatId,
+                            role = MessageRole.MODEL,
+                            text = res.message,
+                            timestamp = System.currentTimeMillis(),
+                            isError = true
+                        )
+                    )
+                }
+                is ImageGenResult.Error -> {
+                    repository.saveMessage(
+                        ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            chatId = chatId,
+                            role = MessageRole.MODEL,
+                            text = res.message,
+                            timestamp = System.currentTimeMillis(),
+                            isError = true
+                        )
+                    )
+                }
+            }
+        } finally {
+            _isGeneratingImageInChat.value = false
+        }
+    }
+
+    fun regenerateImageFromChatMessage(aiMessage: ChatMessage) {
+        val chatId = _currentChatId.value ?: return
+        val history = currentMessages.value
+        val aiIndex = history.indexOfFirst { it.id == aiMessage.id }
+        val userPromptMsg = if (aiIndex > 0) {
+            history.take(aiIndex).lastOrNull { it.role == MessageRole.USER }
+        } else null
+        val prompt = userPromptMsg?.text?.trim().orEmpty()
+        if (prompt.isEmpty()) {
+            openImageGenerator()
+            return
+        }
+        val refImagePath = userPromptMsg?.attachments
+            ?.firstOrNull { it.isImage && !it.localPreviewUri.isNullOrBlank() }
+            ?.localPreviewUri
+
+        viewModelScope.launch {
+            runImageGenerationInChat(
+                chatId = chatId,
+                prompt = prompt,
+                style = GeminiImageClient.inferStyleFromPrompt(prompt),
+                inputImagePath = refImagePath
+            )
+        }
+    }
+
+    fun downloadImageToGallery(localFilePath: String) {
+        viewModelScope.launch {
+            ImageStorageHelper.saveImageToGallery(appContext, localFilePath)
+                .onSuccess { msg -> emitToast(msg) }
+                .onFailure { err -> emitToast(err.message ?: "Image save nahi ho payi.") }
+        }
     }
 
     override fun onCleared() {
